@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { auth, logout, onAuthChange, firestore, signInWithEmailAndPassword } from '../firebase';
 import { doc, onSnapshot, setDoc, getDoc } from 'firebase/firestore';
 import { criarEmpresa, getEmpresas } from '../services/database';
@@ -12,11 +12,17 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [empresaAtual, setEmpresaAtual] = useState(null);
   const [empresas, setEmpresas] = useState([]);
+  const companyProfileRequestId = useRef(0);
 
   useEffect(() => {
+    let authRequestId = 0;
     const unsubscribeAuth = onAuthChange(async (firebaseUser) => {
+      const requestId = ++authRequestId;
+      companyProfileRequestId.current++;
+      const isCurrentRequest = () => requestId === authRequestId;
       try {
         if (!firebaseUser) {
+          if (!isCurrentRequest()) return;
           setUser(null);
           setEmpresaAtual(null);
           setEmpresas([]);
@@ -50,7 +56,9 @@ export const AuthProvider = ({ children }) => {
           
           if (userDirSnap.exists()) {
               const data = userDirSnap.data();
-              empresasIds = data.empresasAcesso || (data.empresaId ? [data.empresaId] : []);
+              empresasIds = Array.isArray(data.empresasAcesso) && data.empresasAcesso.length > 0
+                ? data.empresasAcesso
+                : (data.empresaId ? [data.empresaId] : []);
           } else {
               console.warn(`[Auth] Documento users_directory/${userId} não encontrado. Criando padrão...`);
               console.log(`[Firestore WRITE] Caminho: users_directory/${userId}`);
@@ -63,6 +71,7 @@ export const AuthProvider = ({ children }) => {
               await setDoc(userDirRef, defaultDir);
           }
         } catch (dirError) {
+          if (!isCurrentRequest()) return;
           console.error("Firestore Error [users_directory]", {
             code: dirError.code,
             message: dirError.message,
@@ -76,7 +85,12 @@ export const AuthProvider = ({ children }) => {
           return;
         }
 
+        if (!isCurrentRequest()) return;
+        const rawCompanyIds = Array.isArray(empresasIds) ? empresasIds : [empresasIds];
+        empresasIds = [...new Set(rawCompanyIds.map(id => String(id || '').trim()).filter(Boolean))];
+
         if (empresasIds.length === 0) {
+          if (!isCurrentRequest()) return;
           setEmpresas([]);
           setEmpresaAtual(null);
           setUser(currentUserData);
@@ -90,6 +104,7 @@ export const AuthProvider = ({ children }) => {
           try {
             console.log(`[Firestore READ] Caminho: tenants/${id}`);
             const companyDoc = await getDoc(doc(firestore, 'tenants', id));
+            if (!isCurrentRequest()) return;
             if (companyDoc.exists()) {
               validEmpresas.push({ id: companyDoc.id, ...companyDoc.data() });
             }
@@ -101,6 +116,7 @@ export const AuthProvider = ({ children }) => {
             });
           }
         }
+        if (!isCurrentRequest()) return;
         setEmpresas(validEmpresas);
 
         // 3. Determine the company to load
@@ -119,6 +135,7 @@ export const AuthProvider = ({ children }) => {
           if (isConsolidatedView) {
             try {
               const userDirSnapFresh = await getDoc(userDirRef);
+              if (!isCurrentRequest()) return;
               if (userDirSnapFresh.exists()) {
                 const dirData = userDirSnapFresh.data();
                 currentUserData = {
@@ -140,6 +157,7 @@ export const AuthProvider = ({ children }) => {
         const userProfileRef = doc(firestore, 'tenants', companyToLoad.id, 'usuarios', userId);
         console.log(`[Firestore READ] Caminho: tenants/${companyToLoad.id}/usuarios/${userId}`);
         const profileSnap = await getDoc(userProfileRef);
+        if (!isCurrentRequest()) return;
 
         if (profileSnap.exists()) {
           currentUserData = { ...currentUserData, ...profileSnap.data() };
@@ -157,6 +175,7 @@ export const AuthProvider = ({ children }) => {
           };
           console.log(`[Firestore WRITE] Caminho: tenants/${companyToLoad.id}/usuarios/${userId}`);
           await setDoc(userProfileRef, defaultProfile);
+          if (!isCurrentRequest()) return;
           currentUserData = { ...currentUserData, ...defaultProfile };
         }
 
@@ -165,17 +184,23 @@ export const AuthProvider = ({ children }) => {
         setEmpresaAtual(companyToLoad);
 
       } catch (error) {
-        console.error("Erro ao carregar dados de autenticação:", error);
+        if (isCurrentRequest()) console.error("Erro ao carregar dados de autenticação:", error);
       } finally {
-        setLoading(false);
+        if (isCurrentRequest()) setLoading(false);
       }
     });
 
-    return () => unsubscribeAuth();
+    return () => {
+      authRequestId++;
+      unsubscribeAuth();
+    };
   }, []);
 
   const handleLoginEmail = async (email, password) => {
     try {
+      if (!auth) {
+        throw new Error('Firebase Authentication indisponível. Verifique a configuração Firebase.');
+      }
       await signInWithEmailAndPassword(auth, email, password);
     } catch (error) {
       console.error('Erro ao fazer login com email/senha:', error);
@@ -240,6 +265,7 @@ export const AuthProvider = ({ children }) => {
 
     // Caso "Visão Consolidada" (empresa === null)
     if (!empresa) {
+      companyProfileRequestId.current++;
       // Se já está na visão consolidada, não faz nada
       if (!empresaAtual) {
         return;
@@ -270,6 +296,8 @@ export const AuthProvider = ({ children }) => {
       return;
     }
 
+    const requestId = ++companyProfileRequestId.current;
+    const isCurrentRequest = () => requestId === companyProfileRequestId.current;
     setLoading(true);
     
     // 1. Update localStorage and state
@@ -286,32 +314,38 @@ export const AuthProvider = ({ children }) => {
       name: user.name,
       photoURL: user.photoURL,
     };
+    setUser(baseUser);
 
-    // 3. Fetch the new profile
-    const userProfileRef = doc(firestore, 'tenants', empresa.id, 'usuarios', userId);
-    const profileSnap = await getDoc(userProfileRef);
+    try {
+      const userProfileRef = doc(firestore, 'tenants', empresa.id, 'usuarios', userId);
+      const profileSnap = await getDoc(userProfileRef);
+      if (!isCurrentRequest()) return;
 
-    if (profileSnap.exists()) {
-      // 4. Merge base user with new profile
-      setUser({ ...baseUser, ...profileSnap.data() });
-    } else {
-      // If the user has no profile in the new company, create one.
-      console.warn(`Perfil não encontrado para ${userId} na empresa ${empresa.id}. Criando perfil padrão.`);
-      const isOwner = empresa?.ownerId === userId;
-      const defaultRole = isOwner ? 'Master' : 'Admin';
-      const defaultProfile = {
-        email: baseUser.email,
-        name: baseUser.name,
-        role: 'admin',
-        perfilAcesso: defaultRole,
-        paginasAcesso: ['dashboard', 'empresas', 'etapas', 'importacao', 'relatorios', 'historico', 'cadastros', 'notificacoes', 'fluxograma', 'usuarios'],
-        createdAt: new Date().toISOString()
-      };
-      await setDoc(userProfileRef, defaultProfile);
-      setUser({ ...baseUser, ...defaultProfile });
+      if (profileSnap.exists()) {
+        setUser({ ...baseUser, ...profileSnap.data() });
+      } else {
+        console.warn(`Perfil não encontrado para ${userId} na empresa ${empresa.id}. Criando perfil padrão.`);
+        const isOwner = empresa?.ownerId === userId;
+        const defaultRole = isOwner ? 'Master' : 'Admin';
+        const defaultProfile = {
+          email: baseUser.email,
+          name: baseUser.name,
+          role: 'admin',
+          perfilAcesso: defaultRole,
+          paginasAcesso: ['dashboard', 'empresas', 'etapas', 'importacao', 'relatorios', 'historico', 'cadastros', 'notificacoes', 'fluxograma', 'usuarios'],
+          createdAt: new Date().toISOString()
+        };
+        await setDoc(userProfileRef, defaultProfile);
+        if (!isCurrentRequest()) return;
+        setUser({ ...baseUser, ...defaultProfile });
+      }
+    } catch (error) {
+      if (isCurrentRequest()) {
+        console.error(`Erro ao carregar permissões da empresa ${empresa.id}:`, error);
+      }
+    } finally {
+      if (isCurrentRequest()) setLoading(false);
     }
-
-    setLoading(false);
   };
 
   const value = {

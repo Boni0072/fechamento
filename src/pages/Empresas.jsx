@@ -5,9 +5,15 @@ import { useAuth } from '../contexts/AuthContext';
 import { firestore, db as rtdb } from '../firebase';
 import { usePermissao } from '../hooks/usePermissao';
 import { checkPermission } from './permissionUtils';
-import { Plus, Building2, Check, FileSpreadsheet, RefreshCw, Trash2, Pencil, Palette, Upload, Image as ImageIcon, Mail } from 'lucide-react';
+import { Plus, Building2, Check, FileSpreadsheet, RefreshCw, Trash2, Pencil, Palette, Upload, Image as ImageIcon, Mail, Cloud, Folder, ArrowLeft, Link2 } from 'lucide-react';
 import * as XLSX from 'xlsx'; // eslint-disable-line
 import { initiate_outlook_auth } from '../services/outlookAuthService';
+import {
+  initiate_onedrive_auth,
+  fetch_onedrive_items,
+  fetch_onedrive_shared_file,
+  fetch_onedrive_workbook
+} from '../services/onedriveAuthService';
 
 export default function Empresas() {
   const { empresas, empresaAtual, selecionarEmpresa, criarEmpresa, user } = useAuth();
@@ -40,6 +46,7 @@ export default function Empresas() {
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [configEmpresa, setConfigEmpresa] = useState(null);
   const [spreadsheetId, setSpreadsheetId] = useState('');
+  const [spreadsheetProvider, setSpreadsheetProvider] = useState('google');
   const [sheetData, setSheetData] = useState([]);
   const [fullSheetData, setFullSheetData] = useState([]);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -51,6 +58,13 @@ export default function Empresas() {
   const [additionalSpreadsheets, setAdditionalSpreadsheets] = useState([]);
   const [additionalData, setAdditionalData] = useState({});
   const [loadingAdditionalPreview, setLoadingAdditionalPreview] = useState({});
+  const [oneDriveAccessToken, setOneDriveAccessToken] = useState('');
+  const [oneDriveUserEmail, setOneDriveUserEmail] = useState('');
+  const [oneDriveItems, setOneDriveItems] = useState([]);
+  const [oneDriveFolderStack, setOneDriveFolderStack] = useState([]);
+  const [oneDriveItemsLoading, setOneDriveItemsLoading] = useState(false);
+  const [oneDriveShareUrl, setOneDriveShareUrl] = useState('');
+  const [oneDriveFile, setOneDriveFile] = useState(null);
 
   // Estados para Configuração de Aparência
   const [showAppearanceModal, setShowAppearanceModal] = useState(false);
@@ -163,6 +177,12 @@ export default function Empresas() {
           setConfigEmpresa(prev => ({ ...prev, ...data }));
           setSpreadsheetId(data.spreadsheetId || '');
           setSelectedSheet(data.sheetName || '');
+          setOneDriveFile(data.oneDriveFileId ? {
+            id: data.oneDriveFileId,
+            driveId: data.oneDriveDriveId || null,
+            name: data.oneDriveFileName || 'Arquivo OneDrive',
+            webUrl: data.oneDriveWebUrl || ''
+          } : null);
           
           if (data.tabelaGoogle && Array.isArray(data.tabelaGoogle)) {
             setFullSheetData(data.tabelaGoogle);
@@ -325,6 +345,126 @@ export default function Empresas() {
     }
   };
 
+  const handleConnectOneDrive = async () => {
+    setOneDriveItemsLoading(true);
+    setError('');
+    try {
+      const { accessToken, userInfo } = await initiate_onedrive_auth();
+      const items = await fetch_onedrive_items(accessToken);
+      setOneDriveAccessToken(accessToken);
+      setOneDriveUserEmail(userInfo.mail || userInfo.userPrincipalName || '');
+      setOneDriveFolderStack([]);
+      setOneDriveItems(items);
+    } catch (err) {
+      console.error('Erro ao conectar ao OneDrive:', err);
+      setError(err.message || 'Não foi possível conectar ao OneDrive.');
+    } finally {
+      setOneDriveItemsLoading(false);
+    }
+  };
+
+  const loadOneDriveWorkbook = async (file, accessToken = oneDriveAccessToken) => {
+    if (!accessToken) {
+      setError('Conecte-se ao OneDrive antes de abrir uma planilha.');
+      return;
+    }
+
+    setLoadingPreview(true);
+    setError('');
+    try {
+      const fileInfo = file.id
+        ? file
+        : await fetch_onedrive_shared_file(accessToken, oneDriveShareUrl.trim());
+      const arrayBuffer = await fetch_onedrive_workbook(
+        accessToken,
+        fileInfo.id,
+        fileInfo.driveId || fileInfo.parentReference?.driveId || null
+      );
+      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+      if (workbook.SheetNames.length === 0) {
+        throw new Error('A planilha do OneDrive não contém abas.');
+      }
+
+      const sheetToShow = selectedSheet && workbook.SheetNames.includes(selectedSheet)
+        ? selectedSheet
+        : workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetToShow];
+      setOneDriveFile({
+        id: fileInfo.id,
+        driveId: fileInfo.driveId || fileInfo.parentReference?.driveId || null,
+        name: fileInfo.name,
+        webUrl: fileInfo.webUrl || ''
+      });
+      setCurrentWorkbook(workbook);
+      setSheetNames(workbook.SheetNames);
+      setSelectedSheet(sheetToShow);
+      setSheetData(XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true }));
+      setFullSheetData(XLSX.utils.sheet_to_json(sheet, { raw: true }));
+    } catch (err) {
+      console.error('Erro ao carregar planilha do OneDrive:', err);
+      setError(err.message || 'Não foi possível carregar a planilha do OneDrive.');
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const handleLoadOneDriveLink = async () => {
+    if (!oneDriveShareUrl.trim()) {
+      setError('Cole o link compartilhado da planilha do OneDrive.');
+      return;
+    }
+    setError('');
+    let accessToken = oneDriveAccessToken;
+    if (!accessToken) {
+      setOneDriveItemsLoading(true);
+      try {
+        const authResult = await initiate_onedrive_auth();
+        accessToken = authResult.accessToken;
+        setOneDriveAccessToken(accessToken);
+        setOneDriveUserEmail(authResult.userInfo.mail || authResult.userInfo.userPrincipalName || '');
+      } catch (err) {
+        console.error('Erro ao autenticar para abrir link do OneDrive:', err);
+        setError(err.message || 'Não foi possível autenticar no OneDrive.');
+        setOneDriveItemsLoading(false);
+        return;
+      }
+      setOneDriveItemsLoading(false);
+    }
+    await loadOneDriveWorkbook({ id: null }, accessToken);
+  };
+
+  const handleOpenOneDriveFolder = async (folder) => {
+    setOneDriveItemsLoading(true);
+    setError('');
+    try {
+      const items = await fetch_onedrive_items(oneDriveAccessToken, folder.id);
+      setOneDriveFolderStack(previous => [...previous, { id: folder.id, name: folder.name }]);
+      setOneDriveItems(items);
+    } catch (err) {
+      console.error('Erro ao listar pasta do OneDrive:', err);
+      setError(err.message || 'Não foi possível abrir esta pasta do OneDrive.');
+    } finally {
+      setOneDriveItemsLoading(false);
+    }
+  };
+
+  const handleOneDriveFolderBack = async () => {
+    const nextStack = oneDriveFolderStack.slice(0, -1);
+    const parentId = nextStack.length > 0 ? nextStack[nextStack.length - 1].id : null;
+    setOneDriveItemsLoading(true);
+    setError('');
+    try {
+      const items = await fetch_onedrive_items(oneDriveAccessToken, parentId);
+      setOneDriveFolderStack(nextStack);
+      setOneDriveItems(items);
+    } catch (err) {
+      console.error('Erro ao voltar na navegação do OneDrive:', err);
+      setError(err.message || 'Não foi possível carregar a pasta anterior.');
+    } finally {
+      setOneDriveItemsLoading(false);
+    }
+  };
+
   const fetchAdditionalDataFromGoogle = async (spreadsheetId, index) => {
     if (!spreadsheetId) return;
     setLoadingAdditionalPreview(prev => ({ ...prev, [index]: true }));
@@ -381,13 +521,26 @@ export default function Empresas() {
     }
   };
 
-  const handleOpenConfig = (e, empresa) => {
+  const handleOpenConfig = (e, empresa, providerOverride) => {
     e.stopPropagation();
     setConfigEmpresa(empresa);
+    const provider = providerOverride || empresa.spreadsheetProvider || 'google';
+    setSpreadsheetProvider(provider);
     const id = empresa.spreadsheetId || '';
     setSpreadsheetId(id);
     setSelectedSheet(empresa.sheetName || '');
     setMainSpreadsheetLabel(empresa.mainSpreadsheetLabel || 'Principal');
+    setOneDriveAccessToken('');
+    setOneDriveUserEmail('');
+    setOneDriveItems([]);
+    setOneDriveFolderStack([]);
+    setOneDriveShareUrl('');
+    setOneDriveFile(empresa.oneDriveFileId ? {
+      id: empresa.oneDriveFileId,
+      driveId: empresa.oneDriveDriveId || null,
+      name: empresa.oneDriveFileName || 'Arquivo OneDrive',
+      webUrl: ''
+    } : null);
     setSheetNames([]);
     setCurrentWorkbook(null);
     setShowConfigModal(true);
@@ -404,7 +557,7 @@ export default function Empresas() {
     }
 
     // Busca dados atualizados automaticamente se houver ID
-    if (id) {
+    if (provider === 'google' && id) {
       fetchDataFromGoogle(id);
     }
   };
@@ -465,7 +618,7 @@ export default function Empresas() {
       let dadosTabela = fullSheetData;
 
       // Se o usuário salvou sem visualizar, busca os dados automaticamente
-      if (dadosTabela.length === 0 && spreadsheetId) {
+      if (dadosTabela.length === 0 && spreadsheetProvider === 'google' && spreadsheetId) {
          try {
             // Adiciona timestamp para evitar cache e garantir dados frescos
             const sheetParam = selectedSheet ? `&sheet=${encodeURIComponent(selectedSheet)}` : '&gid=0';
@@ -482,11 +635,30 @@ export default function Empresas() {
          }
       }
 
+      if (spreadsheetProvider === 'onedrive' && oneDriveFile && dadosTabela.length === 0) {
+        if (!oneDriveAccessToken) {
+          throw new Error('Conecte-se ao OneDrive e carregue a planilha antes de salvar.');
+        }
+        const arrayBuffer = await fetch_onedrive_workbook(
+          oneDriveAccessToken,
+          oneDriveFile.id,
+          oneDriveFile.driveId
+        );
+        const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+        const sheet = workbook.Sheets[selectedSheet || workbook.SheetNames[0]];
+        if (!sheet) throw new Error('A aba selecionada não foi encontrada no arquivo do OneDrive.');
+        dadosTabela = XLSX.utils.sheet_to_json(sheet, { raw: true });
+      }
+
       // Processa os dados para garantir o formato correto
       const processedData = processData(dadosTabela);
 
       // Validação: Se tem ID mas não conseguiu dados, impede o salvamento e avisa
-      if (spreadsheetId && (!processedData || processedData.length === 0)) {
+      const hasConfiguredSource = spreadsheetProvider === 'onedrive' ? Boolean(oneDriveFile) : Boolean(spreadsheetId);
+      if (!hasConfiguredSource && (configEmpresa.spreadsheetId || configEmpresa.oneDriveFileId)) {
+        throw new Error('Selecione uma planilha antes de salvar para não remover a conexão existente.');
+      }
+      if (hasConfiguredSource && (!processedData || processedData.length === 0)) {
         throw new Error('Não foi possível obter dados válidos da planilha. Verifique o ID e o nome das colunas.');
       }
 
@@ -495,7 +667,11 @@ export default function Empresas() {
       // possa prosseguir para o Realtime Database, que é o cache principal dos dados da planilha.
       try {
         await setDoc(doc(firestore, 'tenants', configEmpresa.id), {
-          spreadsheetId: spreadsheetId.trim(),
+          spreadsheetProvider,
+          spreadsheetId: spreadsheetProvider === 'google' ? spreadsheetId.trim() : null,
+          oneDriveFileId: spreadsheetProvider === 'onedrive' ? oneDriveFile?.id || null : null,
+          oneDriveDriveId: spreadsheetProvider === 'onedrive' ? oneDriveFile?.driveId || null : null,
+          oneDriveFileName: spreadsheetProvider === 'onedrive' ? oneDriveFile?.name || null : null,
           sheetName: selectedSheet,
           mainSpreadsheetLabel: mainSpreadsheetLabel.trim() || 'Principal'
         }, { merge: true });
@@ -560,11 +736,16 @@ export default function Empresas() {
       setShowConfigModal(false);
       setConfigEmpresa(null);
       setSpreadsheetId('');
+      setSpreadsheetProvider('google');
       setSelectedSheet('');
       setMainSpreadsheetLabel('');
       setFullSheetData([]);
       setSheetNames([]);
       setAdditionalSpreadsheets([]);
+      setOneDriveAccessToken('');
+      setOneDriveUserEmail('');
+      setOneDriveFile(null);
+      setOneDriveShareUrl('');
     } catch (err) {
       console.error("Erro ao salvar configuração:", err);
       setError(err.message || 'Erro ao salvar configuração.');
@@ -579,29 +760,41 @@ export default function Empresas() {
 
   const handleSync = async (e, empresa) => {
     e.stopPropagation();
-    if (!empresa.spreadsheetId) return;
+    const isOneDrive = empresa.spreadsheetProvider === 'onedrive';
+    const hasSource = isOneDrive ? Boolean(empresa.oneDriveFileId) : Boolean(empresa.spreadsheetId);
+    if (!hasSource) return;
     
     setSyncingId(empresa.id);
     setError('');
     
     try {
-      // Busca dados frescos do Google
-      const sheetParam = empresa.sheetName ? `&sheet=${encodeURIComponent(empresa.sheetName)}` : '&gid=0';
-      const url = `https://docs.google.com/spreadsheets/d/${empresa.spreadsheetId}/gviz/tq?tqx=out:csv${sheetParam}&t=${Date.now()}`;
-      const response = await fetch(url, { cache: 'no-store' });
-      
-      if (!response.ok) throw new Error('Erro ao conectar com a planilha.');
+      let workbook;
+      if (isOneDrive) {
+        const { accessToken } = await initiate_onedrive_auth();
+        const arrayBuffer = await fetch_onedrive_workbook(
+          accessToken,
+          empresa.oneDriveFileId,
+          empresa.oneDriveDriveId || null
+        );
+        workbook = XLSX.read(arrayBuffer, { type: 'array' });
+      } else {
+        const sheetParam = empresa.sheetName ? `&sheet=${encodeURIComponent(empresa.sheetName)}` : '&gid=0';
+        const url = `https://docs.google.com/spreadsheets/d/${empresa.spreadsheetId}/gviz/tq?tqx=out:csv${sheetParam}&t=${Date.now()}`;
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) throw new Error('Erro ao conectar com a planilha.');
 
-      const csvText = await response.text();
-      
-      // OTIMIZAÇÃO: Validação simplificada para evitar processamento desnecessário de string
-      if (csvText.trim().toLowerCase().startsWith('<!doctype html')) {
-        throw new Error('A planilha parece estar privada. Verifique o compartilhamento.');
+        const csvText = await response.text();
+        if (csvText.trim().toLowerCase().startsWith('<!doctype html')) {
+          throw new Error('A planilha parece estar privada. Verifique o compartilhamento.');
+        }
+        workbook = XLSX.read(csvText, { type: 'string' });
       }
 
-      const workbook = XLSX.read(csvText, { type: 'string' });
-      const sheet = workbook.Sheets[workbook.SheetNames[0]];
-      const dadosTabela = XLSX.utils.sheet_to_json(sheet, { raw: true });
+      const selectedSheet = empresa.sheetName && workbook.Sheets[empresa.sheetName]
+        ? workbook.Sheets[empresa.sheetName]
+        : workbook.Sheets[workbook.SheetNames[0]];
+      if (!selectedSheet) throw new Error('A aba configurada não foi encontrada na planilha.');
+      const dadosTabela = XLSX.utils.sheet_to_json(selectedSheet, { raw: true });
       const processedData = processData(dadosTabela);
 
       // Atualiza o cache no Realtime Database
@@ -617,14 +810,18 @@ export default function Empresas() {
 
   const handleDisconnect = async () => {
     if (!configEmpresa) return;
-    if (!window.confirm('Tem certeza que deseja remover a conexão com a planilha Google?')) return;
+    if (!window.confirm('Tem certeza que deseja remover a conexão com esta planilha?')) return;
 
     setLoading(true);
     setError('');
     try {
       // Remove configuração do Firestore
       await setDoc(doc(firestore, 'tenants', configEmpresa.id), {
+        spreadsheetProvider: 'google',
         spreadsheetId: null,
+        oneDriveFileId: null,
+        oneDriveDriveId: null,
+        oneDriveFileName: null,
         mainSpreadsheetLabel: null
       }, { merge: true });
       
@@ -633,6 +830,9 @@ export default function Empresas() {
       await set(tabelaRef, null);
       
       setSpreadsheetId('');
+      setSpreadsheetProvider('google');
+      setOneDriveFile(null);
+      setOneDriveShareUrl('');
       setSelectedSheet('');
       setMainSpreadsheetLabel('');
       setSheetData([]);
@@ -847,9 +1047,9 @@ export default function Empresas() {
 
                 <button
                   onClick={(e) => handleSync(e, empresa)}
-                  disabled={!empresa.spreadsheetId || syncingId === empresa.id}
+                  disabled={!(empresa.spreadsheetId || empresa.oneDriveFileId) || syncingId === empresa.id}
                   className={`p-1.5 sm:p-2 rounded-lg transition-colors shrink-0 ${
-                    empresa.spreadsheetId 
+                    empresa.spreadsheetId || empresa.oneDriveFileId
                       ? 'text-[var(--info)] bg-[var(--info-soft)]' 
                       : 'text-[var(--text-dim)] cursor-not-allowed'
                   }`}
@@ -870,15 +1070,28 @@ export default function Empresas() {
                   <Mail className="w-4 h-4 sm:w-5 sm:h-5" />
                 </button>
                 <button
-                  onClick={(e) => handleOpenConfig(e, empresa)}
+                  onClick={(e) => handleOpenConfig(e, empresa, 'google')}
                   className={`p-1.5 sm:p-2 rounded-lg transition-colors shrink-0 ${
                     empresa.spreadsheetId 
                       ? 'text-[var(--success)] bg-[var(--success-soft)]' 
                       : 'text-[var(--text-dim)]'
                   }`}
-                  title={empresa.spreadsheetId ? "Configurar Planilha (Conectado)" : "Conectar Google Planilhas"}
+                  title={empresa.spreadsheetId ? "Configurar Google Planilhas (Conectado)" : "Conectar Google Planilhas"}
                 >
                   <FileSpreadsheet className="w-4 h-4 sm:w-5 sm:h-5" />
+                </button>
+                <button
+                  onClick={(e) => handleOpenConfig(e, empresa, 'onedrive')}
+                  className={`p-1.5 sm:p-2 rounded-lg transition-colors shrink-0 ${
+                    empresa.spreadsheetProvider === 'onedrive' && empresa.oneDriveFileId
+                      ? 'text-[var(--success)] bg-[var(--success-soft)]'
+                      : 'text-[var(--text-dim)]'
+                  }`}
+                  title={empresa.spreadsheetProvider === 'onedrive' && empresa.oneDriveFileName
+                    ? `Configurar OneDrive: ${empresa.oneDriveFileName}`
+                    : 'Conectar planilha do OneDrive'}
+                >
+                  <Cloud className="w-4 h-4 sm:w-5 sm:h-5" />
                 </button>
                 {empresaAtual?.id === empresa.id && (
                   <div className="w-5 h-5 sm:w-6 sm:h-6 bg-[var(--primary)] rounded-full flex items-center justify-center shrink-0">
@@ -1006,6 +1219,180 @@ export default function Empresas() {
               </div>
               
               <div className="modal-body">
+              <div className="flex gap-2 mb-4">
+                <button
+                  type="button"
+                  onClick={() => setSpreadsheetProvider('google')}
+                  className={`btn btn-sm flex-1 ${spreadsheetProvider === 'google' ? 'btn-primary' : 'btn-secondary'}`}
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  Google Planilhas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpreadsheetProvider('onedrive')}
+                  className={`btn btn-sm flex-1 ${spreadsheetProvider === 'onedrive' ? 'btn-primary' : 'btn-secondary'}`}
+                >
+                  <Cloud className="w-4 h-4" />
+                  OneDrive
+                </button>
+              </div>
+
+              {spreadsheetProvider === 'onedrive' ? (
+                <div className="space-y-4">
+                  <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                    Conecte sua conta Microsoft para escolher um arquivo ou cole um link compartilhado do OneDrive.
+                  </p>
+
+                  {oneDriveFile && (
+                    <div className="p-3 rounded-lg" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Planilha selecionada</p>
+                      <p className="text-sm font-medium" style={{ color: 'var(--text)' }}>{oneDriveFile.name}</p>
+                    </div>
+                  )}
+
+                  {!oneDriveAccessToken ? (
+                    <button
+                      type="button"
+                      onClick={handleConnectOneDrive}
+                      disabled={oneDriveItemsLoading}
+                      className="btn btn-primary w-full"
+                    >
+                      <Cloud className="w-4 h-4" />
+                      {oneDriveItemsLoading ? 'Conectando...' : 'Conectar com OneDrive'}
+                    </button>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-2 p-3 rounded-lg" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                        <div>
+                          <p className="text-sm font-medium" style={{ color: 'var(--text)' }}>OneDrive conectado</p>
+                          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{oneDriveUserEmail}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleConnectOneDrive}
+                          disabled={oneDriveItemsLoading}
+                          className="btn btn-secondary btn-sm"
+                        >
+                          Trocar conta
+                        </button>
+                      </div>
+
+                      <div className="rounded-lg overflow-hidden" style={{ border: '1px solid var(--border)' }}>
+                        <div className="flex items-center gap-2 p-2" style={{ background: 'var(--surface-2)', borderBottom: '1px solid var(--border)' }}>
+                          {oneDriveFolderStack.length > 0 && (
+                            <button type="button" onClick={handleOneDriveFolderBack} className="btn btn-ghost btn-sm" aria-label="Voltar para a pasta anterior">
+                              <ArrowLeft className="w-4 h-4" />
+                            </button>
+                          )}
+                          <span className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+                            {oneDriveFolderStack.length ? oneDriveFolderStack.map(folder => folder.name).join(' / ') : 'Arquivos do OneDrive'}
+                          </span>
+                        </div>
+                        <div className="max-h-48 overflow-y-auto p-2">
+                          {oneDriveItemsLoading ? (
+                            <p className="text-xs text-center py-4" style={{ color: 'var(--text-muted)' }}>Carregando arquivos...</p>
+                          ) : oneDriveItems.length === 0 ? (
+                            <p className="text-xs text-center py-4" style={{ color: 'var(--text-muted)' }}>Nenhum arquivo encontrado nesta pasta.</p>
+                          ) : oneDriveItems.map(item => {
+                            const isSpreadsheet = /\.(xlsx|xls|xlsm|xlsb|csv)$/i.test(item.name || '');
+                            if (!item.folder && !isSpreadsheet) return null;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => item.folder ? handleOpenOneDriveFolder(item) : loadOneDriveWorkbook(item)}
+                                disabled={loadingPreview || oneDriveItemsLoading}
+                                className="flex items-center gap-2 w-full text-left px-2 py-2 rounded hover:bg-black/5 text-sm"
+                                style={{ color: 'var(--text)' }}
+                              >
+                                {item.folder ? <Folder className="w-4 h-4 shrink-0" /> : <FileSpreadsheet className="w-4 h-4 shrink-0" />}
+                                <span className="truncate">{item.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                    </>
+                  )}
+
+                  <div className="space-y-2">
+                    <label className="form-label flex items-center gap-2">
+                      <Link2 className="w-4 h-4" />
+                      Link da planilha do OneDrive ou SharePoint
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={oneDriveShareUrl}
+                        onChange={(e) => setOneDriveShareUrl(e.target.value)}
+                        className="form-input flex-1"
+                        placeholder="https://1drv.ms/..."
+                      />
+                      <button
+                        type="button"
+                        onClick={handleLoadOneDriveLink}
+                        disabled={!oneDriveShareUrl.trim() || loadingPreview || oneDriveItemsLoading}
+                        className="btn btn-secondary"
+                      >
+                        {oneDriveItemsLoading ? 'Conectando...' : loadingPreview ? 'Carregando...' : oneDriveAccessToken ? 'Abrir link' : 'Conectar e abrir'}
+                      </button>
+                    </div>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Cole o link e escolha a aba da planilha na lista que aparecer após carregar.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="form-label">Selecione a Aba (Sheet)</label>
+                    <select
+                      value={selectedSheet}
+                      onChange={handleSheetChange}
+                      className="form-input"
+                      disabled={sheetNames.length === 0}
+                    >
+                      {sheetNames.length > 0
+                        ? sheetNames.map(name => <option key={name} value={name}>{name}</option>)
+                        : <option value="">Carregue uma planilha para listar as abas</option>}
+                    </select>
+                  </div>
+
+                  {sheetData.length > 0 && (
+                    <div className="rounded-lg overflow-hidden" style={{ border: '1px solid var(--border)' }}>
+                      <div className="px-3 py-2 text-xs font-medium" style={{ background: 'var(--surface-2)', color: 'var(--text)' }}>
+                        Pré-visualização · {fullSheetData.length} registros
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs text-left">
+                          <thead style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}>
+                            <tr>{sheetData[0]?.map((header, index) => <th key={index} className="px-3 py-2 whitespace-nowrap">{header}</th>)}</tr>
+                          </thead>
+                          <tbody>
+                            {sheetData.slice(1, 6).map((row, rowIndex) => (
+                              <tr key={rowIndex}>
+                                {row.map((cell, cellIndex) => <td key={cellIndex} className="px-3 py-2 whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>{cell}</td>)}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {error && <div className="alert alert-danger">{error}</div>}
+
+                  {configEmpresa?.oneDriveFileId && (
+                    <div className="pt-4 mt-4" style={{ borderTop: '1px solid var(--border)' }}>
+                      <button type="button" onClick={handleDisconnect} disabled={loading} className="btn btn-danger-outline w-full flex items-center justify-center gap-2 text-sm">
+                        <Trash2 className="w-4 h-4" />
+                        Desconectar OneDrive
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
               <div>
                 <label className="form-label">Nome do Cenário (Principal)</label>
                 <input
@@ -1225,6 +1612,8 @@ export default function Empresas() {
                   Adicionar Planilha
                 </button>
               </div>
+                </>
+              )}
               </div>
             </form>
           </div>

@@ -72,9 +72,23 @@ try {
 
 // Auxiliares de Autenticação
 const googleProvider = new GoogleAuthProvider();
-const loginWithGoogle = () => signInWithPopup(auth, googleProvider);
-const logout = () => signOut(auth);
-const onAuthChange = (callback) => onAuthStateChanged(auth, callback);
+const requireAuth = () => {
+  if (!auth) {
+    throw new Error('Firebase Authentication indisponível. Verifique a configuração Firebase e recarregue o aplicativo.');
+  }
+  return auth;
+};
+const loginWithGoogle = () => signInWithPopup(requireAuth(), googleProvider);
+const logout = () => signOut(requireAuth());
+const onAuthChange = (callback) => {
+  if (!auth) {
+    const error = new Error('Firebase Authentication indisponível. O usuário será direcionado para a tela de login.');
+    console.error(error);
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, callback);
+};
 export { createUserWithEmailAndPassword };
 
 const db = database; // Alias para compatibilidade entre os arquivos database.js

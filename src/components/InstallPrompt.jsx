@@ -128,7 +128,7 @@ export default function InstallPrompt() {
                 <div className="text-center mb-6">
                   <div className="w-16 h-16 bg-gradient-to-tr from-blue-500 to-purple-600 rounded-xl flex items-center justify-center mx-auto mb-4 shadow-lg overflow-hidden">
                     <img 
-                      src="/Secontaf1.png"
+                      src="/logooba.png"
                       alt="Logo da empresa"
                       className="w-14 h-14 object-contain"
                     />
@@ -191,7 +191,7 @@ export default function InstallPrompt() {
                 <div className="text-center mb-6">
                   <div className="w-16 h-16 bg-gradient-to-tr from-green-500 to-emerald-600 rounded-xl flex items-center justify-center mx-auto mb-4 shadow-lg overflow-hidden">
                     <img 
-                      src="/Secontaf1.png"
+                      src="/logooba.png"
                       alt="Logo da empresa"
                       className="w-14 h-14 object-contain"
                     />

@@ -10,6 +10,30 @@ import * as XLSX from 'xlsx';
 import html2canvas from 'html2canvas';
 import { ref, onValue, set, get } from "firebase/database";
 
+const normalizeSupportName = (value) => String(value || '')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .trim()
+  .replace(/\s+/g, ' ')
+  .toLowerCase();
+
+const getSupporterForTask = (task) => {
+  const responsible = normalizeSupportName(
+    task.responsavel || task.Responsável || task['ATRIBUÍDO PARA'] || task['Atribuído Para'] || task.Owner
+  );
+  const executor = String(
+    task.executadoPor || task['EXECUTADO POR'] || task['Executado Por'] || task.executor || task.quemConcluiu || ''
+  ).trim().replace(/\s+/g, ' ');
+  const normalizedExecutor = normalizeSupportName(executor);
+  const automaticExecutors = new Set(['importacao automatica', 'importacao', 'sistema', 'system']);
+
+  if (!executor || !responsible || normalizedExecutor === responsible || automaticExecutors.has(normalizedExecutor)) {
+    return null;
+  }
+
+  return executor;
+};
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const { empresaAtual, empresas, selecionarEmpresa } = useAuth();
@@ -19,19 +43,26 @@ export default function Dashboard() {
   const viewAllCompanies = !empresaAtual;
 
   useEffect(() => {
+    let active = true;
     if (authUser && authUser.id && empresaAtual && empresaAtual.id) {
       setLoadingProfile(true);
+      setUserProfile(null);
       const userRef = doc(firestore, 'tenants', empresaAtual.id, 'usuarios', authUser.id);
       const unsubscribe = onSnapshot(userRef, (snapshot) => {
+        if (!active) return;
         const data = snapshot.data();
         setUserProfile(data ? { ...authUser, ...data } : { ...authUser, perfilIncompleto: true });
         setLoadingProfile(false);
       });
-      return () => unsubscribe();
+      return () => {
+        active = false;
+        unsubscribe();
+      };
     } else {
       if (authUser) setUserProfile(authUser);
       setLoadingProfile(false);
     }
+    return () => { active = false; };
   }, [authUser, empresaAtual]);
 
   const [periodos, setPeriodos] = useState([]);
@@ -67,32 +98,46 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (!empresaAtual?.id) return;
+    let active = true;
     const unsub = onSnapshot(collection(firestore, 'tenants', empresaAtual.id, 'usuarios'), (snapshot) => {
+      if (!active) return;
       const users = {};
       snapshot.forEach(doc => {
         users[doc.data().nome] = doc.data();
       });
       setUsersMap(users);
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [empresaAtual]);
   useEffect(() => { setPeriodoSelecionado(null); }, [empresaAtual]);
 
   useEffect(() => {
-    if (!empresaAtual && (!empresas || empresas.length === 0)) return;
-    let unsubEmpresa = () => {};
-    if (empresaAtual) {
-      const empresaRef = doc(firestore, 'tenants', empresaAtual.id);
-      unsubEmpresa = onSnapshot(empresaRef, (snapshot) => {
-        setEmpresaDados({ id: empresaAtual.id, ...snapshot.data() });
-      });
+    if (!empresaAtual?.id) {
+      setEmpresaDados(null);
+      return;
     }
-    return () => { unsubEmpresa(); };
-  }, [empresaAtual, viewAllCompanies, empresas]);
+
+    let active = true;
+    const empresaId = empresaAtual.id;
+    setEmpresaDados(null);
+    const unsubscribe = onSnapshot(doc(firestore, 'tenants', empresaId), (snapshot) => {
+      if (!active) return;
+      setEmpresaDados(snapshot.exists() ? { id: empresaId, ...snapshot.data() } : null);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [empresaAtual?.id]);
 
   useEffect(() => {
     if (!empresaAtual) return;
     const empresaId = empresaAtual.id;
+    let active = true;
+    setStepsByCompany({});
     const googleTableRef = ref(database, `tenants/${empresaId}/tabelaGoogle`);
     const manuaisRef = ref(database, `tenants/${empresaId}/etapasManuais`);
     
@@ -100,6 +145,7 @@ export default function Dashboard() {
     let manuaisCache = [];
 
     const mergeAndSet = () => {
+      if (!active) return;
       const allEtapas = [...googleCache, ...manuaisCache];
       setStepsByCompany({ [empresaId]: allEtapas.map(e => ({ ...e, empresaNome: empresaAtual.nome, empresaId })) });
     };
@@ -116,14 +162,20 @@ export default function Dashboard() {
       mergeAndSet();
     });
 
-    return () => { unsubGoogle(); unsubManuais(); };
+    return () => {
+      active = false;
+      unsubGoogle();
+      unsubManuais();
+    };
   }, [empresaAtual]);
 
   useEffect(() => {
     if (empresaAtual) return;
     if (!empresas || empresas.length === 0) { setStepsByCompany({}); return; }
+    setStepsByCompany({});
     const unsubs = empresas.map(emp => {
       const empresaId = emp.id;
+      let active = true;
       const googleTableRef = ref(database, `tenants/${empresaId}/tabelaGoogle`);
       const manuaisRef = ref(database, `tenants/${empresaId}/etapasManuais`);
 
@@ -131,6 +183,7 @@ export default function Dashboard() {
       let manuaisCache = [];
 
       const mergeAndSet = () => {
+        if (!active) return;
         const allEtapas = [...googleCache, ...manuaisCache];
         setStepsByCompany(prev => ({ ...prev, [empresaId]: allEtapas.map(e => ({ ...e, empresaNome: emp.nome, empresaId })) }));
       };
@@ -147,7 +200,11 @@ export default function Dashboard() {
         mergeAndSet();
       });
 
-      return () => { unsubGoogle(); unsubManuais(); };
+      return () => {
+        active = false;
+        unsubGoogle();
+        unsubManuais();
+      };
     });
     return () => unsubs.forEach(unsub => unsub());
   }, [empresas, empresaAtual]);
@@ -463,8 +520,15 @@ export default function Dashboard() {
     dados.forEach(e => { const emp = e.empresaNome || empresaDados?.nome || empresaAtual?.nome || 'Empresa'; if (!empStats[emp]) empStats[emp] = { total: 0, concluidas: 0 }; empStats[emp].total++; if (e.status === 'concluido' || e.status === 'concluido_atraso') empStats[emp].concluidas++; });
     const desempenhoPorEmpresa = Object.entries(empStats).map(([nome, s]) => ({ nome, total: s.total, concluidas: s.concluidas, percentual: s.total > 0 ? Math.round((s.concluidas/s.total)*100) : 0 })).sort((a,b) => b.percentual - a.percentual);
     const apoioStats = {};
-    dados.forEach(e => { if (e.executadoPor && e.responsavel) { const ex = String(e.executadoPor).trim(), rp = String(e.responsavel).trim(); if (ex && rp && ex.toLowerCase() !== rp.toLowerCase()) { apoioStats[ex] = (apoioStats[ex]||0)+1; } } });
-    const rankingApoio = Object.entries(apoioStats).map(([nome, count]) => ({ nome, count })).sort((a,b) => b.count - a.count);
+    dados.forEach(e => {
+      const apoiador = getSupporterForTask(e);
+      if (!apoiador) return;
+      const key = normalizeSupportName(apoiador);
+      if (!apoioStats[key]) apoioStats[key] = { nome: apoiador, count: 0 };
+      apoioStats[key].count++;
+    });
+    const rankingApoio = Object.values(apoioStats)
+      .sort((a, b) => b.count - a.count || a.nome.localeCompare(b.nome, 'pt-BR'));
     setKpis({ total, concluidas: concluidasTotal, concluidasNoPrazo: concluidasNoPrazoCount, concluidasComAtraso: concluidasComAtrasoCount, pendentes, emAndamento, atrasadas, percentualConcluido, percentualPrazo, mediaAtraso, topGargalos, desempenhoPorArea, desempenhoPorResponsavel, desempenhoPorExecutadoPor, desempenhoPorEmpresa, rankingApoio });
   }, [empresaDados, empresaAtual]);
 
@@ -1571,11 +1635,8 @@ function GargalosDetailsModal({ areaName, etapas, onClose }) {
 }
 
 function ApoioDetailsModal({ apoiadorName, etapas, onClose }) {
-  const filtered = etapas.filter(e => 
-    e.executadoPor === apoiadorName && 
-    e.responsavel && 
-    e.executadoPor.trim().toLowerCase() !== e.responsavel.trim().toLowerCase()
-  );
+  const normalizedApoiador = normalizeSupportName(apoiadorName);
+  const filtered = etapas.filter(e => normalizeSupportName(getSupporterForTask(e)) === normalizedApoiador);
   const calcularAtraso = (p, r) => { if (!p || !r) return '-'; const d = new Date(r) - new Date(p); if (d <= 0) return '-'; return `${Math.floor(d / (1000*60*60))}h ${Math.floor((d % (1000*60*60*60)) / (1000*60))}m`; };
   
   return (
@@ -1867,7 +1928,6 @@ function processData(data, existingSteps = []) {
       concluidoEm: concluidoEm || null,
       quemConcluiu: quemConcluiu || null,
       executadoPor: getVal(['EXECUTADO POR', 'Executado Por', 'Executado por', 'executado por', 'ExecutadoPOr', 'executadoPor', 'Executor', 'executor', 'Quem executou', 'Realizado por', 'Executado p/', 'Executado P/', 'Executado']) || quemConcluiu || '',
-      ...row
     });
   });
 

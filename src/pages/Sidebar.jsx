@@ -57,7 +57,7 @@ export default function Sidebar() {
           <div className="w-36 h-36 rounded-[44px] bg-[var(--surface)] flex items-center justify-center overflow-hidden shrink-0 shadow-sm border border-[var(--border)] mb-4 transition-all duration-200">
             {empresaAtual?.appearance?.logo ?
               (<img src={empresaAtual.appearance.logo} alt="Logo" className="w-full h-full object-cover transition-all duration-200" />) :
-              (<Building2 className="w-20 h-20 text-[var(--text-muted)] transition-all duration-200" />)
+              (<img src="/logooba.png" alt="Logo OBA" className="w-full h-full object-contain transition-all duration-200" />)
             }
           </div>
           <h1 className="font-semibold text-[var(--text)] transition-all duration-200">Fechamento Contábil</h1>

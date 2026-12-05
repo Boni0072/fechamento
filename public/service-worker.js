@@ -1,8 +1,9 @@
-const CACHE_NAME = 'fechamento-v1';
+const CACHE_NAME = 'fechamento-v2';
 const urlsToCache = [
   '/',
   '/index.html',
-  '/Secontaf1.png',
+  '/logooba.png',
+  '/manifest.json',
 ];
 
 // Instalar o service worker

@@ -27,6 +27,16 @@ exports.exchangeOutlookToken = functions.https.onRequest(async (request, respons
       return response.status(400).json({ error: "Código de autorização é obrigatório." });
     }
 
+    const defaultScopes = "Mail.Read Mail.ReadWrite offline_access";
+    const requestedScopes = request.body.scopes || defaultScopes;
+    const allowedScopes = new Set([
+      defaultScopes,
+      "Files.Read User.Read offline_access"
+    ]);
+    if (!allowedScopes.has(requestedScopes)) {
+      return response.status(400).json({ error: "Escopos Microsoft não permitidos." });
+    }
+
     const clientId = process.env.MICROSOFT_CLIENT_ID;
     const clientSecret = process.env.MICROSOFT_CLIENT_SECRET;
     const redirectUri = process.env.MICROSOFT_REDIRECT_URI || `${process.env.VITE_APP_URL || 'http://localhost:3000'}/auth/outlook/callback`;
@@ -41,7 +51,7 @@ exports.exchangeOutlookToken = functions.https.onRequest(async (request, respons
       code: code,
       redirect_uri: redirectUri,
       grant_type: 'authorization_code',
-      scope: 'Mail.Read Mail.ReadWrite offline_access'
+      scope: requestedScopes
     });
 
     const tokenOptions = {

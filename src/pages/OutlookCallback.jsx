@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { handle_outlook_callback, fetch_outlook_folders, fetch_outlook_user_info } from '../services/outlookAuthService';
+import { exchange_onedrive_code, fetch_onedrive_user_info } from '../services/onedriveAuthService';
 
 export default function OutlookCallback() {
   const navigate = useNavigate();
@@ -9,9 +10,13 @@ export default function OutlookCallback() {
 
   useEffect(() => {
     const processCallback = async () => {
+      const queryParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.substring(1));
+      const state = queryParams.get('state') || hashParams.get('state');
+      const isOneDrive = state?.startsWith('onedrive:');
+
       try {
-        // Extrai o código de autorização da URL
-        const params = new URLSearchParams(window.location.hash.substring(1));
+        const params = queryParams.has('code') || queryParams.has('error') ? queryParams : hashParams;
         const code = params.get('code');
         const errorParam = params.get('error');
 
@@ -21,6 +26,19 @@ export default function OutlookCallback() {
 
         if (!code) {
           throw new Error('Código de autorização não recebido');
+        }
+
+        if (isOneDrive) {
+          const { accessToken } = await exchange_onedrive_code(code);
+          const userInfo = await fetch_onedrive_user_info(accessToken);
+          window.opener?.postMessage({
+            type: 'onedrive-auth-callback',
+            state,
+            accessToken,
+            userInfo
+          }, window.location.origin);
+          window.close();
+          return;
         }
 
         // Troca o código por um token de acesso
@@ -43,6 +61,15 @@ export default function OutlookCallback() {
         navigate(-1);
       } catch (err) {
         console.error('Erro ao processar callback do Outlook:', err);
+        if (isOneDrive) {
+          window.opener?.postMessage({
+            type: 'onedrive-auth-callback',
+            state,
+            error: err.message || 'Falha ao conectar ao OneDrive.'
+          }, window.location.origin);
+          window.close();
+          return;
+        }
         setError(err.message);
       } finally {
         setLoading(false);

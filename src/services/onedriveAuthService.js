@@ -1,6 +1,24 @@
 const ONEDRIVE_SCOPES = ['Files.Read', 'User.Read', 'offline_access'];
 const GRAPH_API = 'https://graph.microsoft.com/v1.0';
 
+export const exchange_onedrive_code = async (code) => {
+  const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+  const tokenUrl = import.meta.env.VITE_OUTLOOK_TOKEN_URL ||
+    `https://us-central1-${projectId}.cloudfunctions.net/exchangeOutlookToken`;
+  const response = await fetch(tokenUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, scopes: ONEDRIVE_SCOPES.join(' ') })
+  });
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || 'Falha ao obter autorização do OneDrive.');
+  }
+
+  return response.json();
+};
+
 const createOAuthState = () => {
   const bytes = new Uint8Array(24);
   window.crypto.getRandomValues(bytes);
@@ -143,11 +161,36 @@ const toGraphShareId = (shareUrl) => {
 };
 
 export const fetch_onedrive_shared_file = async (accessToken, shareUrl) => {
-  const shareId = toGraphShareId(shareUrl);
-  const response = await graphRequest(
-    accessToken,
-    `${GRAPH_API}/shares/${encodeURIComponent(shareId)}/driveItem?$select=id,name,file,folder,parentReference,webUrl`
-  );
+  let url;
+  try {
+    url = new URL(shareUrl);
+  } catch {
+    throw new Error('Informe um link válido da planilha.');
+  }
+
+  const host = url.hostname.toLowerCase();
+  let response;
+  if (host === 'excel.cloud.microsoft') {
+    if (url.protocol !== 'https:') {
+      throw new Error('Use um link HTTPS do Excel Online.');
+    }
+    const driveId = url.searchParams.get('driveId');
+    const fileId = url.searchParams.get('docId');
+    if (!driveId || !fileId) {
+      throw new Error('O link do Excel Online precisa conter os identificadores do arquivo e do OneDrive.');
+    }
+    response = await graphRequest(
+      accessToken,
+      `${GRAPH_API}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(fileId)}?$select=id,name,file,folder,parentReference,webUrl`
+    );
+  } else {
+    const shareId = toGraphShareId(url.href);
+    response = await graphRequest(
+      accessToken,
+      `${GRAPH_API}/shares/${encodeURIComponent(shareId)}/driveItem?$select=id,name,file,folder,parentReference,webUrl`
+    );
+  }
+
   const item = await response.json();
 
   if (item.folder || !item.file) {

@@ -34,7 +34,7 @@ export default function InstallBanner() {
     <div className="fixed top-0 left-0 right-0 bg-gradient-to-r from-green-500 to-emerald-600 text-white px-4 py-3 flex items-center justify-between gap-4 z-30 shadow-lg">
       <div className="flex items-center gap-3 flex-1">
         <img 
-          src="/Secontaf1.png" 
+          src="/logooba.png" 
           alt="Logo" 
           className="w-5 h-5 object-contain"
         />

@@ -1,4 +1,4 @@
-# Configuração OAuth2 Microsoft 365 / Outlook
+# Configuração OAuth2 Microsoft 365, Outlook e OneDrive
 
 ## Visão Geral
 O app agora usa **OAuth2** para conectar com Outlook/Microsoft 365 de forma segura, sem armazenar senhas.
@@ -20,6 +20,8 @@ O app agora usa **OAuth2** para conectar com Outlook/Microsoft 365 de forma segu
 3. Selecione **Delegated permissions** e procure por:
    - `Mail.Read`
    - `Mail.ReadWrite`
+   - `Files.Read`
+   - `User.Read`
    - `offline_access`
 4. Clique em **Add permissions**
 5. Clique em **Grant admin consent** (se for admin)
@@ -82,6 +84,24 @@ Ou via Firebase Console:
 7. **Pastas do Outlook aparecem para seleção**
 8. **User seleciona a pasta e clica "Salvar"**
 9. **Conexão salva no Firestore**
+
+## Conectar planilhas do OneDrive
+
+1. Em **Empresas**, clique no ícone de nuvem da empresa.
+2. Na janela **Conexão Planilhas**, escolha **OneDrive** e clique em **Conectar com OneDrive**.
+3. Escolha um arquivo Excel/CSV na lista ou cole um link compartilhado HTTPS do OneDrive/SharePoint.
+4. Selecione a aba (Sheet), confira a pré-visualização e clique em **Salvar**.
+5. Para atualizar os dados depois, use o ícone de sincronização da empresa; a Microsoft pedirá autenticação novamente.
+
+O token Microsoft não é salvo no Firestore. A configuração guarda o identificador do arquivo e a aba; o cache de dados continua em `tenants/{empresaId}/tabelaGoogle`, usado pelas telas existentes.
+
+Para a troca do código OAuth por token, a função `exchangeOutlookToken` precisa aceitar os escopos do OneDrive. Após atualizar/configurar a função, publique-a:
+
+```bash
+firebase deploy --only functions:exchangeOutlookToken
+```
+
+O `MICROSOFT_REDIRECT_URI` deve corresponder exatamente ao domínio cadastrado no Azure, incluindo `/auth/outlook/callback`.
 
 ## Troubleshooting
 

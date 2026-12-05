@@ -12,6 +12,7 @@ import Notificacoes from './pages/Notificacoes.jsx';
 import Importacao from './pages/Importacao.jsx';
 import Login from './pages/Login.jsx';
 import Diagnostico from './pages/Diagnostico.jsx';
+import OutlookCallback from './pages/OutlookCallback.jsx';
 import { useAuth } from './contexts/AuthContext';
 import { usePermissao } from './hooks/usePermissao';
 
@@ -108,6 +109,7 @@ const App = () => {
         <Routes>
           <Route path="/diagnostico" element={<Diagnostico />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/auth/outlook/callback" element={<OutlookCallback />} />
           <Route element={<RotaProtegida><Layout /></RotaProtegida>}>
             {routesConfig.map((route) => (
               <Route
